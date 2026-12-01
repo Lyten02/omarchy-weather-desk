@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.lyten02.weather-desk",
+  "name": "Weather Desk",
+  "version": "0.1.0-beta",
+  "author": "Lyten02",
+  "description": "Animated weather, time of day and seasons drawn over your wallpaper",
+  "license": "MIT",
+  "kinds": ["service"],
+  "entryPoints": { "service": "qml/Service.qml" }
+}

@@ -17,8 +17,15 @@ sunrise and sunset, seasonal light, and a few rare events (blizzard, rainbow, me
 
 ## How it works
 
-`weather-desk.service` (a systemd **user** service) runs one Quickshell (`qs`) process with
-`qml/shell.qml`. Every 60 s it asks `weather-desk-state` for the current state:
+The same layer (`qml/Desk.qml`) runs in one of two ways — use **one**, not both:
+
+- **Omarchy plugin (native)**: `omarchy-shell` loads `qml/Service.qml` as a plugin service of kind
+  `service` (see `manifest.json`). It lives inside the shell: enabling the plugin creates the layer,
+  disabling or removing it destroys the layer. It uses no systemd unit or additional Quickshell process.
+- **Standalone**: `weather-desk.service` (a systemd **user** service) runs one Quickshell (`qs`)
+  process with `qml/shell.qml`.
+
+Every 60 s the layer asks `weather-desk-state` for the current state:
 
 | Axis | Automatic source |
 |---|---|
@@ -39,7 +46,35 @@ every monitor.
 
 No root access, packages or system files are needed.
 
-## Install
+## Install as an Omarchy plugin
+
+```bash
+omarchy plugin add https://github.com/Lyten02/omarchy-weather-desk --enable
+```
+
+Omarchy clones the repository to `~/.config/omarchy/plugins/io.github.lyten02.weather-desk/`,
+validates it and loads the layer inside `omarchy-shell`. Without `--enable` the plugin lands disabled;
+enable it later with `omarchy plugin enable io.github.lyten02.weather-desk`. This installation mode
+does not install a systemd unit, command links or launcher entries.
+
+If the standalone version is installed, turn it off first so two layers are not drawn on top of each
+other: `systemctl --user disable --now weather-desk.service` (or `./uninstall.sh`). Your location
+and manual choices are shared by both and kept.
+
+Plugin mode differences:
+
+- Manual choices: there are no launcher entries; run the bundled scripts directly, for example
+  `~/.config/omarchy/plugins/io.github.lyten02.weather-desk/bin/weather-desk-menu weather`
+  (`weather`, `season`, `phase`, `rare` or `auto`), or `.../bin/weather-desk-state set weather snow`.
+  The layer picks up the choice within 60 s. You can bind the menu command to a key in Hyprland yourself.
+- Environment variables (`WEATHER_DESK_TZ`, `WEATHER_DESK_LAT`, …) are those of `omarchy-shell`;
+  prefer `location.conf` for the location.
+- Update: `omarchy plugin update`. Turn off: `omarchy plugin disable io.github.lyten02.weather-desk`.
+- Remove: `omarchy plugin remove io.github.lyten02.weather-desk`. This deletes the plugin folder;
+  your settings in `~/.config/weather-desk/` and the cache in `~/.cache/weather-desk/` stay. Delete
+  those two folders yourself if you want them gone.
+
+## Install standalone (systemd user service)
 
 ```bash
 git clone https://github.com/Lyten02/omarchy-weather-desk
@@ -154,7 +189,11 @@ Open-Meteo API subscription. Weather Desk is not affiliated with Open-Meteo.
 
 ## Limitations
 
-- Weather Desk runs in its own Quickshell process. Use its launcher entries for manual controls.
+- Standalone mode runs in its own Quickshell process and uses its launcher entries for manual
+  controls. Plugin mode runs inside `omarchy-shell`; manual choices from its bundled scripts apply on
+  the next minute tick instead of immediately. Plugin mode was checked with `omarchy plugin validate`
+  and an isolated Quickshell host that loads and unloads `qml/Service.qml` the way `omarchy-shell`
+  does, not yet inside a real Omarchy 4.5 session.
 - The original layer was used on two customized Omarchy desktops. For this beta, installation,
   updates and removal were exercised with temporary homes, and the layer was rendered with Quickshell
   in an isolated Sway session. Clean Omarchy 4.5 login, native menu interaction and multi-monitor

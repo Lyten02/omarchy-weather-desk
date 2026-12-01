@@ -32,7 +32,7 @@ app() { echo "$H/.local/share/omarchy-weather-desk"; }
 newhome 1
 run bash "$repo/install.sh" --location 52.52,13.40 >"$root/out" 2>&1 || { cat "$root/out"; fail "fresh install"; }
 A=$(app)
-[[ -f $A/.omarchy-weather-desk && -x $A/bin/weather-desk-state && -f $A/qml/shell.qml ]] || fail "app dir"
+[[ -f $A/.omarchy-weather-desk && -x $A/bin/weather-desk-state && -f $A/qml/shell.qml && -f $A/qml/Desk.qml && -f $A/qml/Service.qml ]] || fail "app dir"
 [[ $(readlink "$H/.local/bin/weather-desk-menu") == "$A/bin/weather-desk-menu" ]] || fail "bin link"
 grep -qx "ExecStart=qs -p $A/qml/shell.qml" "$H/.config/systemd/user/weather-desk.service" || fail "unit ExecStart"
 grep -qx "Exec=$A/bin/weather-desk-menu rare" "$H/.local/share/applications/omarchy-weather-desk-rare.desktop" || fail "desktop Exec"
