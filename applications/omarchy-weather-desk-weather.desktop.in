@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper Weather
+Name[ru]=Погода обоев
+GenericName=Weather Desk
+Comment=Choose the weather on the wallpaper or return to auto
+Comment[ru]=Выбрать погоду на обоях или вернуть авто
+Icon=weather-overcast
+Exec=@APP@/bin/weather-desk-menu weather
+Terminal=false
+Categories=Utility;
+Keywords=wallpaper;weather;rain;snow;thunder;fog;clear;overcast;cloudy;drizzle;showers;обои;погода;дождь;снег;гроза;туман;ясно;пасмурно;облачно;морось;ливень;
+Keywords[ru]=обои;погода;дождь;снег;гроза;туман;ясно;пасмурно;облачно;морось;ливень;wallpaper;weather;rain;snow;thunder;fog;clear;overcast;cloudy;drizzle;showers;
+StartupNotify=false
+X-Omarchy-Weather-Desk=omarchy-weather-desk:managed

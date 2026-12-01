@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Pick manual Weather Desk overrides from a menu (used by the desktop launcher entries).
+
+usage: weather-desk-menu weather|season|phase|rare   pick one value or "Auto" for that axis
+       weather-desk-menu auto                        all axes back to auto, no menu
+Esc/empty choice changes nothing. Writes go through weather-desk-state (same directory).
+Menu: Omarchy's own `omarchy-menu-select` when present, else `fuzzel --dmenu`.
+Labels are English, Russian when LANG/LC_MESSAGES starts with "ru".
+Test hook: WEATHER_DESK_MENU_CMD replaces the menu (reads lines on stdin, prints the chosen index).
+"""
+from importlib.machinery import SourceFileLoader
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+_loader = SourceFileLoader("weather_desk_state", str(Path(__file__).resolve().with_name("weather-desk-state")))
+_spec = importlib.util.spec_from_loader(_loader.name, _loader)
+S = importlib.util.module_from_spec(_spec)
+_loader.exec_module(S)
+
+EN = {
+    "title": {"weather": "Wallpaper weather", "season": "Wallpaper season",
+              "phase": "Wallpaper time of day", "rare": "Wallpaper event"},
+    "auto": "Auto (now: {})", "none_value": "none", "mode_auto": "auto", "mode_manual": "manual",
+    "weather": {"clear": "Clear", "fair": "Mostly clear", "partly_cloudy": "Partly cloudy",
+                "overcast": "Overcast", "fog": "Fog", "drizzle": "Drizzle", "rain": "Rain",
+                "showers": "Showers", "snow": "Snow", "thunder": "Thunderstorm", "unknown": "no data"},
+    "season": {"winter": "Winter", "spring": "Spring", "summer": "Summer", "autumn": "Autumn"},
+    "phase": {"deep_night": "Deep night", "predawn": "Before dawn", "dawn": "Dawn (twilight)",
+              "sunrise": "Sunrise", "early_morning": "Early morning", "morning": "Morning",
+              "midday": "Midday", "afternoon": "Afternoon", "sunset": "Sunset", "twilight": "Evening twilight"},
+    "rare": {"blizzard": "Blizzard", "rainbow": "Rainbow", "meteors": "Meteor shower",
+             "full_moon": "Full moon", "none": "No event (forced)"},
+}
+RU = {
+    "title": {"weather": "Погода обоев", "season": "Сезон обоев",
+              "phase": "Время суток обоев", "rare": "Событие обоев"},
+    "auto": "Авто (сейчас: {})", "none_value": "нет", "mode_auto": "авто", "mode_manual": "вручную",
+    "weather": {"clear": "Ясно", "fair": "Малооблачно", "partly_cloudy": "Переменная облачность",
+                "overcast": "Пасмурно", "fog": "Туман", "drizzle": "Морось", "rain": "Дождь",
+                "showers": "Ливень", "snow": "Снег", "thunder": "Гроза", "unknown": "нет данных"},
+    "season": {"winter": "Зима", "spring": "Весна", "summer": "Лето", "autumn": "Осень"},
+    "phase": {"deep_night": "Глубокая ночь", "predawn": "Перед рассветом", "dawn": "Рассвет (сумерки)",
+              "sunrise": "Восход", "early_morning": "Раннее утро", "morning": "Утро",
+              "midday": "Полдень", "afternoon": "День", "sunset": "Закат", "twilight": "Вечерние сумерки"},
+    "rare": {"blizzard": "Метель", "rainbow": "Радуга", "meteors": "Звездопад",
+             "full_moon": "Полнолуние", "none": "Без события (принудительно)"},
+}
+
+
+def strings():
+    lang = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    return RU if lang.lower().startswith("ru") else EN
+
+
+def label(t, axis, value):
+    return t["none_value"] if value is None else t[axis].get(value, value)
+
+
+def auto_value(axis):
+    os.environ["WEATHER_DESK_OFFLINE"] = "1"  # the menu never touches the network or the cache file
+    try:
+        return S.state()["auto"][axis]
+    except Exception:
+        return None
+
+
+def choose(prompt, lines, selected):
+    """Index of the chosen line, or None (Esc, no menu program, unexpected output)."""
+    text = "\n".join(lines) + "\n"
+    cmd = os.environ.get("WEATHER_DESK_MENU_CMD")
+    try:
+        if not cmd and shutil.which("omarchy-menu-select"):
+            r = subprocess.run(["omarchy-menu-select", prompt, *lines, "--", "--selected", lines[selected]],
+                               capture_output=True, text=True)
+            out = r.stdout.rstrip("\n")
+            return lines.index(out) if r.returncode == 0 and out in lines else None
+        if cmd:
+            argv = cmd.split()
+        elif shutil.which("fuzzel"):
+            argv = ["fuzzel", "--dmenu", "--index", "--prompt", prompt, "--select-index", str(selected), "--width", "48"]
+        else:
+            print("weather-desk-menu: neither omarchy-menu-select nor fuzzel found", file=sys.stderr)
+            return None
+        marked = [("● " if i == selected else "   ") + s for i, s in enumerate(lines)]
+        r = subprocess.run(argv, input="\n".join(marked) + "\n", capture_output=True, text=True)
+        i = int(r.stdout.strip()) if r.returncode == 0 else -1
+    except (OSError, ValueError):
+        return None
+    return i if 0 <= i < len(lines) else None
+
+
+def menu(axis):
+    t = strings()
+    current = S.load_overrides().get(axis)
+    values = list(S.AXES[axis])
+    lines = [t["auto"].format(label(t, axis, auto_value(axis)))] + [label(t, axis, v) for v in values]
+    selected = 0 if current is None else values.index(current) + 1
+    mode = t["mode_auto"] if current is None else t["mode_manual"]
+    i = choose(f"{t['title'][axis]} [{mode}]: ", lines, selected)
+    if i is None:
+        return 0  # Esc: nothing changes
+    return S.cli(["set", axis, "auto" if i == 0 else values[i - 1]])
+
+
+def main(args):
+    if args == ["auto"]:
+        return S.cli(["reset"])
+    if len(args) == 1 and args[0] in S.AXES:
+        return menu(args[0])
+    print(__doc__.split("\n\n")[1].split("Esc")[0].rstrip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper Weather: Auto
+Name[ru]=Обои: автоматический режим
+GenericName=Weather Desk
+Comment=Reset manual weather, season, time of day and event choices
+Comment[ru]=Сбросить ручной выбор погоды, сезона, времени суток и события
+Icon=view-refresh
+Exec=@APP@/bin/weather-desk-menu auto
+Terminal=false
+Categories=Utility;
+Keywords=wallpaper;weather;auto;automatic;reset;season;обои;авто;автоматически;сброс;погода;сезон;
+Keywords[ru]=обои;авто;автоматически;сброс;погода;сезон;wallpaper;weather;auto;automatic;reset;season;
+StartupNotify=false
+X-Omarchy-Weather-Desk=omarchy-weather-desk:managed

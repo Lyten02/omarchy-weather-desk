@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper Time of Day
+Name[ru]=Время суток обоев
+GenericName=Weather Desk
+Comment=Choose the time of day on the wallpaper or return to auto
+Comment[ru]=Выбрать время суток на обоях или вернуть авто
+Icon=weather-clear-night
+Exec=@APP@/bin/weather-desk-menu phase
+Terminal=false
+Categories=Utility;
+Keywords=wallpaper;time of day;night;dawn;sunrise;morning;noon;midday;afternoon;sunset;twilight;обои;время суток;ночь;рассвет;восход;утро;полдень;день;закат;сумерки;
+Keywords[ru]=обои;время суток;ночь;рассвет;восход;утро;полдень;день;закат;сумерки;wallpaper;time of day;night;dawn;sunrise;morning;noon;midday;afternoon;sunset;twilight;
+StartupNotify=false
+X-Omarchy-Weather-Desk=omarchy-weather-desk:managed

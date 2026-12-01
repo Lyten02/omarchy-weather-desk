@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""Weather Desk state: print one JSON object {weather, phase, season, rare, ...} for the desktop layer.
+
+Python stdlib only. Without arguments: no stdin, no notifications. Subcommands (see USAGE) edit
+manual overrides in $XDG_CONFIG_HOME/weather-desk/override.json and restart only the layer.
+
+Location (first match wins; nothing is ever guessed from your IP address):
+  1. WEATHER_DESK_LAT / WEATHER_DESK_LON environment variables
+  2. $XDG_CONFIG_HOME/weather-desk/location.conf   lines: lat=52.52  lon=13.40
+  3. Omarchy's own weather location, ~/.local/state/omarchy/settings/weather.json, if it holds
+     latitude/longitude (written by `omarchy-weather-location --set NAME LAT,LON`)
+Without a location: no network at all; weather "unknown", phase from a nominal 06:30-18:30 day,
+season from the month (northern hemisphere unless WEATHER_DESK_HEMISPHERE=south).
+Time zone: the system local time zone, or WEATHER_DESK_TZ (IANA name).
+Network: Open-Meteo forecast API at most every WEATHER_DESK_INTERVAL seconds (default 1200),
+failures included. Only the coordinates are sent.
+Cache: $XDG_CACHE_HOME/weather-desk/state.json (last-good data + last attempt time).
+Test hooks: WEATHER_DESK_NOW (ISO time), WEATHER_DESK_CACHE_DIR, WEATHER_DESK_OFFLINE=1,
+WEATHER_DESK_RELOAD_CMD (replaces the systemctl try-restart).
+"""
+import datetime as dt
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from zoneinfo import ZoneInfo
+
+SERVICE = "weather-desk.service"
+INTERVAL = int(os.environ.get("WEATHER_DESK_INTERVAL", "1200"))
+TIMEOUT = 8
+MAX_WEATHER_AGE = 6 * 3600   # older last-good data is not shown as weather
+MAX_RARE_AGE = 3600          # rare events only from fresh data
+API = "https://api.open-meteo.com/v1/forecast"
+USER_AGENT = "omarchy-weather-desk"
+
+WEATHERS = ("clear", "fair", "partly_cloudy", "overcast", "fog", "drizzle",
+            "rain", "showers", "snow", "thunder")
+PHASES = ("deep_night", "predawn", "dawn", "sunrise", "early_morning", "morning",
+          "midday", "afternoon", "sunset", "twilight")
+SEASONS = ("winter", "spring", "summer", "autumn")
+RARES = ("blizzard", "rainbow", "meteors", "full_moon")
+# Allowed manual values per axis; rare "none" forces no event.
+AXES = {"weather": WEATHERS, "season": SEASONS, "phase": PHASES, "rare": RARES + ("none",)}
+# Peak windows (month, first day, last day) of major annual meteor showers (artistic trigger only).
+METEOR_WINDOWS = ((1, 2, 4), (4, 21, 23), (5, 4, 7), (8, 10, 14),
+                  (10, 20, 22), (11, 16, 18), (12, 12, 15))
+
+
+def weather_from_code(code):
+    """WMO weather interpretation code (Open-Meteo `weather_code`) -> weather id."""
+    if code is None:
+        return "unknown"
+    code = int(code)
+    if code == 0:
+        return "clear"
+    if code == 1:
+        return "fair"
+    if code == 2:
+        return "partly_cloudy"
+    if code == 3:
+        return "overcast"
+    if code in (45, 48):
+        return "fog"
+    if 51 <= code <= 57:
+        return "drizzle"
+    if 61 <= code <= 67:
+        return "rain"
+    if 80 <= code <= 82:
+        return "showers"
+    if 71 <= code <= 77 or code in (85, 86):
+        return "snow"
+    if 95 <= code <= 99:
+        return "thunder"
+    return "unknown"
+
+
+def southern(lat):
+    if lat is not None:
+        return lat < 0
+    return os.environ.get("WEATHER_DESK_HEMISPHERE", "").lower() == "south"
+
+
+def season_of(day, lat=None):
+    """Meteorological seasons; shifted by six months south of the equator."""
+    month = day.month - 1
+    if southern(lat):
+        month = (month + 6) % 12
+    return ("winter", "winter", "spring", "spring", "spring", "summer", "summer",
+            "summer", "autumn", "autumn", "autumn", "winter")[month]
+
+
+# --- astronomy (NOAA approximations) ---
+
+def _solar(t_utc):
+    jd = t_utc.timestamp() / 86400.0 + 2440587.5
+    jc = (jd - 2451545.0) / 36525.0
+    l0 = (280.46646 + jc * (36000.76983 + jc * 0.0003032)) % 360
+    m = 357.52911 + jc * (35999.05029 - 0.0001537 * jc)
+    e = 0.016708634 - jc * (0.000042037 + 0.0000001267 * jc)
+    mr = math.radians(m)
+    c = (math.sin(mr) * (1.914602 - jc * (0.004817 + 0.000014 * jc))
+         + math.sin(2 * mr) * (0.019993 - 0.000101 * jc) + math.sin(3 * mr) * 0.000289)
+    lam = l0 + c - 0.00569 - 0.00478 * math.sin(math.radians(125.04 - 1934.136 * jc))
+    eps = 23 + (26 + (21.448 - jc * (46.815 + jc * (0.00059 - jc * 0.001813))) / 60) / 60
+    eps += 0.00256 * math.cos(math.radians(125.04 - 1934.136 * jc))
+    decl = math.degrees(math.asin(math.sin(math.radians(eps)) * math.sin(math.radians(lam))))
+    y = math.tan(math.radians(eps / 2)) ** 2
+    l0r = math.radians(l0)
+    eqt = 4 * math.degrees(y * math.sin(2 * l0r) - 2 * e * math.sin(mr)
+                           + 4 * e * y * math.sin(mr) * math.cos(2 * l0r)
+                           - 0.5 * y * y * math.sin(4 * l0r) - 1.25 * e * e * math.sin(2 * mr))
+    return decl, eqt
+
+
+def sun_elevation(now, lat, lon):
+    t = now.astimezone(dt.timezone.utc)
+    decl, eqt = _solar(t)
+    minutes = t.hour * 60 + t.minute + t.second / 60
+    ha = (minutes + eqt + 4 * lon) / 4 - 180
+    la, de, h = map(math.radians, (lat, decl, ha))
+    return math.degrees(math.asin(math.sin(la) * math.sin(de) + math.cos(la) * math.cos(de) * math.cos(h)))
+
+
+def sun_times(day, lat, lon, tz):
+    """Local sunrise/sunset for a date; polar cases clamp to a nominal day."""
+    noon_utc = dt.datetime(day.year, day.month, day.day, 12, tzinfo=dt.timezone.utc)
+    decl, eqt = _solar(noon_utc)
+    la, de = math.radians(lat), math.radians(decl)
+    cos_h = (math.cos(math.radians(90.833)) - math.sin(la) * math.sin(de)) / (math.cos(la) * math.cos(de))
+    ha = math.degrees(math.acos(max(-0.99, min(0.99, cos_h))))
+    solar_noon = 720 - 4 * lon - eqt
+    base = dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc)
+    rise = base + dt.timedelta(minutes=solar_noon - 4 * ha)
+    sset = base + dt.timedelta(minutes=solar_noon + 4 * ha)
+    return rise.astimezone(tz), sset.astimezone(tz)
+
+
+def moon_illumination(now):
+    ref = dt.datetime(2000, 1, 6, 18, 14, tzinfo=dt.timezone.utc)
+    age = ((now - ref).total_seconds() / 86400.0) % 29.530588853
+    return (1 - math.cos(2 * math.pi * age / 29.530588853)) / 2
+
+
+# --- phase ---
+
+def phase_of(now, sunrise, sunset):
+    m = dt.timedelta(minutes=1)
+    noon = sunrise + (sunset - sunrise) / 2
+    bounds = (
+        (sunrise - 90 * m, "deep_night"),
+        (sunrise - 40 * m, "predawn"),
+        (sunrise - 5 * m, "dawn"),
+        (sunrise + 30 * m, "sunrise"),
+        (sunrise + 120 * m, "early_morning"),
+        (max(noon - 90 * m, sunrise + 120 * m), "morning"),
+        (noon + 90 * m, "midday"),
+        (max(sunset - 60 * m, noon + 90 * m), "afternoon"),
+        (sunset + 15 * m, "sunset"),
+        (sunset + 90 * m, "twilight"),
+    )
+    for edge, name in bounds:
+        if now < edge:
+            return name
+    return "deep_night"
+
+
+# --- rare events ---
+
+def rare_of(now, phase, weather, cur, lat, lon):
+    """cur: fresh current data. Priority: blizzard > rainbow > meteors > full_moon."""
+    if cur is None or weather == "unknown":
+        return None
+    wind = cur.get("wind_speed_10m") or 0
+    gust = cur.get("wind_gusts_10m") or 0
+    clouds = cur.get("cloud_cover")
+    clouds = 100 if clouds is None else clouds
+    if weather == "snow" and (wind >= 40 or gust >= 60):
+        return "blizzard"
+    if (weather in ("showers", "rain", "drizzle") and cur.get("is_day") == 1 and clouds <= 85
+            and lat is not None and 0 < sun_elevation(now, lat, lon) < 42):
+        return "rainbow"
+    dark = phase in ("deep_night", "predawn")
+    if dark and weather in ("clear", "fair") and clouds <= 30:
+        if any(now.month == mo and a <= now.day <= b for mo, a, b in METEOR_WINDOWS):
+            return "meteors"
+    if phase in ("deep_night", "predawn", "twilight") and weather in ("clear", "fair", "partly_cloudy") \
+            and clouds <= 60 and moon_illumination(now) >= 0.97:
+        return "full_moon"
+    return None
+
+
+# --- paths, location, time zone ---
+
+def config_dir():
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "weather-desk"
+
+
+def cache_path():
+    d = os.environ.get("WEATHER_DESK_CACHE_DIR")
+    if not d:
+        d = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "weather-desk"
+    return Path(d) / "state.json"
+
+
+def omarchy_location_path():
+    # Fixed path used by Omarchy's own omarchy-weather-location.
+    return Path.home() / ".local/state/omarchy/settings/weather.json"
+
+
+def _valid(lat, lon):
+    try:
+        lat, lon = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return lat, lon
+
+
+def location():
+    """(lat, lon, source) or (None, None, None). Read-only; never touches the network."""
+    if "WEATHER_DESK_LAT" in os.environ or "WEATHER_DESK_LON" in os.environ:
+        v = _valid(os.environ.get("WEATHER_DESK_LAT"), os.environ.get("WEATHER_DESK_LON"))
+        return (*v, "env") if v else (None, None, None)
+    try:
+        kv = {}
+        for line in (config_dir() / "location.conf").read_text().splitlines():
+            k, sep, v = line.partition("=")
+            if sep and not k.strip().startswith("#"):
+                kv[k.strip().lower()] = v.strip().strip("\"'")
+        if "lat" in kv or "lon" in kv:
+            v = _valid(kv.get("lat"), kv.get("lon"))
+            return (*v, "config") if v else (None, None, None)
+    except OSError:
+        pass
+    try:
+        o = json.loads(omarchy_location_path().read_text())
+        if isinstance(o, dict):
+            v = _valid(o.get("latitude"), o.get("longitude"))
+            if v:
+                return (*v, "omarchy")
+    except (OSError, ValueError):
+        pass
+    return None, None, None
+
+
+def local_tz():
+    name = os.environ.get("WEATHER_DESK_TZ")
+    if name:
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            pass
+    return dt.datetime.now().astimezone().tzinfo
+
+
+def now_local(tz):
+    s = os.environ.get("WEATHER_DESK_NOW")
+    if s:
+        t = dt.datetime.fromisoformat(s)
+        return (t if t.tzinfo else t.replace(tzinfo=tz)).astimezone(tz)
+    return dt.datetime.now(tz)
+
+
+# --- network + cache ---
+
+def load_cache(path):
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(path, data):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def fetch(lat, lon):
+    q = urllib.parse.urlencode({
+        "latitude": round(lat, 2), "longitude": round(lon, 2), "timezone": "auto", "forecast_days": 1,
+        "current": "weather_code,is_day,cloud_cover,precipitation,rain,showers,snowfall,"
+                   "wind_speed_10m,wind_gusts_10m,temperature_2m",
+        "daily": "sunrise,sunset",
+    })
+    req = urllib.request.Request(f"{API}?{q}", headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        data = json.loads(r.read(1_000_000))
+    if not isinstance(data.get("current"), dict) or "weather_code" not in data["current"]:
+        raise ValueError("no current weather")
+    return data
+
+
+def api_sun_times(data, now):
+    """Today's sunrise/sunset from the API reply (times are local to the coordinates)."""
+    daily = (data or {}).get("daily") or {}
+    try:
+        place_tz = dt.timezone(dt.timedelta(seconds=int(data.get("utc_offset_seconds", 0))))
+    except (TypeError, ValueError):
+        return None, None
+    today = now.astimezone(place_tz).date().isoformat()
+    for i, d in enumerate(daily.get("time") or []):
+        if d == today:
+            try:
+                rise = dt.datetime.fromisoformat(daily["sunrise"][i]).replace(tzinfo=place_tz)
+                sset = dt.datetime.fromisoformat(daily["sunset"][i]).replace(tzinfo=place_tz)
+                return rise.astimezone(now.tzinfo), sset.astimezone(now.tzinfo)
+            except (KeyError, IndexError, TypeError, ValueError):
+                return None, None
+    return None, None
+
+
+def state():
+    tz = local_tz()
+    now = now_local(tz)
+    ts = now.timestamp()
+    lat, lon, loc_source = location()
+    path = cache_path()
+    cache = load_cache(path)
+
+    if lat is not None and os.environ.get("WEATHER_DESK_OFFLINE") != "1" \
+            and not (0 <= ts - float(cache.get("last_attempt", 0)) < INTERVAL):
+        cache["last_attempt"] = ts
+        try:
+            cache["data"] = fetch(lat, lon)
+            cache["fetched_at"] = ts
+            cache["coords"] = [lat, lon]
+            cache.pop("error", None)
+        except Exception as e:  # network/HTTP/JSON: keep last-good
+            cache["error"] = type(e).__name__
+        save_cache(path, cache)
+
+    data = cache.get("data") if lat is not None and cache.get("coords") == [lat, lon] else None
+    age = ts - float(cache.get("fetched_at", 0)) if data else None
+    cur = data.get("current") if data and 0 <= age <= MAX_WEATHER_AGE else None
+
+    # Sunrise/sunset: API value for today, else local calculation, else nominal.
+    sunrise, sunset = api_sun_times(data, now) if data else (None, None)
+    if sunrise is None:
+        if lat is not None:
+            sunrise, sunset = sun_times(now.date(), lat, lon, tz)
+        else:
+            base = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            sunrise, sunset = base.replace(hour=6, minute=30), base.replace(hour=18, minute=30)
+
+    weather = weather_from_code(cur.get("weather_code")) if cur else "unknown"
+    phase = phase_of(now, sunrise, sunset)
+    fresh = cur if cur and age <= MAX_RARE_AGE else None
+    auto = {"weather": weather, "phase": phase, "season": season_of(now, lat),
+            "rare": rare_of(now, phase, weather, fresh, lat, lon)}
+    manual = load_overrides()
+    eff = dict(auto)
+    # Automatic rare events belong to the real sky: hide them once weather or phase is forced.
+    if "weather" in manual or "phase" in manual:
+        eff["rare"] = None
+    for axis, value in manual.items():
+        eff[axis] = None if value == "none" else value  # forced rare is shown regardless of sky
+    return {
+        **eff,
+        "manual": manual,
+        "auto": auto,
+        "time": now.isoformat(timespec="seconds"),
+        "sunrise": sunrise.isoformat(timespec="minutes"),
+        "sunset": sunset.isoformat(timespec="minutes"),
+        "location": loc_source,
+        "source": "none" if cur is None else ("live" if age < 60 else "cache"),
+        "data_age_s": None if age is None else int(age),
+        "stale": cur is None or age > MAX_RARE_AGE,
+        "weather_code": cur.get("weather_code") if cur else None,
+        "cloud_cover": cur.get("cloud_cover") if cur else None,
+        "precipitation_mm": cur.get("precipitation") if cur else None,
+        "wind_kmh": cur.get("wind_speed_10m") if cur else None,
+        "temperature_c": cur.get("temperature_2m") if cur else None,
+        "is_day": bool(cur.get("is_day")) if cur else None,
+        "error": cache.get("error") if lat is not None else None,
+    }
+
+
+# --- user overrides ---
+
+def override_path():
+    return config_dir() / "override.json"
+
+
+def load_overrides():
+    """Valid manual axes only; unknown keys/values are ignored (= auto)."""
+    try:
+        data = json.loads(override_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if k in AXES and v in AXES[k]}
+
+
+def save_overrides(data):
+    path = override_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+def reload_renderer():
+    """Apply now instead of on the next minute tick: restart only our layer, if it runs."""
+    cmd = os.environ.get("WEATHER_DESK_RELOAD_CMD")
+    argv = cmd.split() if cmd else ["systemctl", "--user", "try-restart", SERVICE]
+    try:
+        subprocess.run(argv, check=False, timeout=15,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+USAGE = """usage: weather-desk-state                      print JSON state (manual overrides applied)
+       weather-desk-state get                  print manual overrides (JSON; missing axis = auto)
+       weather-desk-state set AXIS VALUE|auto  AXIS: weather|season|phase|rare (rare also: none)
+       weather-desk-state reset                all axes back to auto
+       weather-desk-state values AXIS          list allowed values"""
+
+
+def cli(args):
+    if args == ["get"]:
+        print(json.dumps(load_overrides(), sort_keys=True))
+        return 0
+    if len(args) == 2 and args[0] == "values" and args[1] in AXES:
+        print("\n".join(AXES[args[1]]))
+        return 0
+    if args == ["reset"]:
+        changed = bool(load_overrides())
+        save_overrides({})
+    elif len(args) == 3 and args[0] == "set" and args[1] in AXES \
+            and (args[2] == "auto" or args[2] in AXES[args[1]]):
+        cur = load_overrides()
+        new = dict(cur)
+        if args[2] == "auto":
+            new.pop(args[1], None)
+        else:
+            new[args[1]] = args[2]
+        changed = new != cur
+        save_overrides(new)
+    else:
+        print(USAGE, file=sys.stderr)
+        return 2
+    if changed:
+        reload_renderer()
+    return 0
+
+
+def main():
+    if len(sys.argv) > 1:
+        sys.exit(cli(sys.argv[1:]))
+    sys.stdout.write(json.dumps(state(), ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,5 @@
+# Copy to ~/.config/weather-desk/location.conf (or run ./install.sh --location LAT,LON).
+# These coordinates are sent to api.open-meteo.com (rounded to 0.01 degrees, about 1 km).
+# Use the coordinates of your town, not your exact address.
+lat=52.52
+lon=13.40

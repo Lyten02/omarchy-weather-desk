@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper Event
+Name[ru]=Событие обоев
+GenericName=Weather Desk
+Comment=Show a rare event on the wallpaper, suppress events or return to auto
+Comment[ru]=Включить редкое событие на обоях, запретить или вернуть авто
+Icon=weather-storm
+Exec=@APP@/bin/weather-desk-menu rare
+Terminal=false
+Categories=Utility;
+Keywords=wallpaper;event;blizzard;rainbow;meteors;meteor shower;full moon;обои;событие;метель;радуга;звездопад;метеоры;полнолуние;луна;
+Keywords[ru]=обои;событие;метель;радуга;звездопад;метеоры;полнолуние;луна;wallpaper;event;blizzard;rainbow;meteors;meteor shower;full moon;
+StartupNotify=false
+X-Omarchy-Weather-Desk=omarchy-weather-desk:managed

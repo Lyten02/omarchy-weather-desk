@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper Season
+Name[ru]=Сезон обоев
+GenericName=Weather Desk
+Comment=Choose the season on the wallpaper or return to auto
+Comment[ru]=Выбрать время года на обоях или вернуть авто
+Icon=weather-snow
+Exec=@APP@/bin/weather-desk-menu season
+Terminal=false
+Categories=Utility;
+Keywords=wallpaper;season;winter;spring;summer;autumn;fall;обои;сезон;время года;зима;весна;лето;осень;
+Keywords[ru]=обои;сезон;время года;зима;весна;лето;осень;wallpaper;season;winter;spring;summer;autumn;fall;
+StartupNotify=false
+X-Omarchy-Weather-Desk=omarchy-weather-desk:managed
