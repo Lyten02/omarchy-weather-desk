@@ -30,13 +30,19 @@ Item {
             g.reset()
             var w = width, h = height, m = Math.min(w, h), k = fr.k
             if (m < 8) return
-            var hz = g.createRadialGradient(0, 0, 0, 0, 0, Math.max(w, h))
+            // Elliptical haze in unit space scaled to the box: it reaches zero exactly at both inner
+            // edges (x = w, y = h), so the clipped rectangle leaves no visible seam on the wallpaper.
+            g.save()
+            g.scale(w, h)
+            var hz = g.createRadialGradient(0, 0, 0, 0, 0, 1)
             hz.addColorStop(0, "rgba(228,244,255,0.32)")
             hz.addColorStop(0.3, "rgba(190,226,255,0.14)")
-            hz.addColorStop(0.7, "rgba(170,214,255,0.03)")
+            hz.addColorStop(0.6, "rgba(170,214,255,0.04)")
+            hz.addColorStop(0.85, "rgba(170,214,255,0.008)")
             hz.addColorStop(1, "rgba(170,214,255,0)")
             g.fillStyle = hz
-            g.fillRect(0, 0, w, h)
+            g.fillRect(0, 0, 1, 1)
+            g.restore()
             g.lineCap = "round"
 
             function seg(x, y, x2, y2, lw, a) {
